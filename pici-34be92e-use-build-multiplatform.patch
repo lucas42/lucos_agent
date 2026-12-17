@@ -1,0 +1,48 @@
+From 34be92eda8d4e6a3838175a7f73ee2a267334555 Mon Sep 17 00:00:00 2001
+From: "lucos-developer[bot]"
+ <264863480+lucos-developer[bot]@users.noreply.github.com>
+Date: Wed, 15 Apr 2026 11:21:53 +0100
+Subject: [PATCH] Switch from build-arm64/build-armv7l to build-multiplatform
+
+The separate remote ARM build jobs are deprecated in favour of
+build-multiplatform which uses docker buildx + QEMU emulation.
+Both deploy-salvare and deploy-xwing now depend on the single
+build-multiplatform job.
+---
+ .circleci/config.yml | 9 ++++-----
+ 1 file changed, 4 insertions(+), 5 deletions(-)
+
+diff --git a/.circleci/config.yml b/.circleci/config.yml
+index 7193808..a0afb41 100644
+--- a/.circleci/config.yml
++++ b/.circleci/config.yml
+@@ -5,21 +5,20 @@ workflows:
+   version: 2
+   build-deploy:
+     jobs:
+-      - lucos/build-arm64
++      - lucos/build-multiplatform
+       - lucos/deploy-salvare:
+           serial-group: << pipeline.project.slug >>/deploy-salvare
+           requires:
+-            - lucos/build-arm64
++            - lucos/build-multiplatform
+           filters:
+             branches:
+               only:
+                 - main
+-      - lucos/build-armv7l
+       - lucos/deploy-xwing:
+           serial-group: << pipeline.project.slug >>/deploy-xwing
+           requires:
+-            - lucos/build-armv7l
++            - lucos/build-multiplatform
+           filters:
+             branches:
+               only:
+-                - main
+\ No newline at end of file
++                - main
+-- 
+2.43.0
+
