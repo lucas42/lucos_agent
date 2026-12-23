@@ -36,6 +36,13 @@ ENDHELP
     exit 0
 fi
 
+# A stub `gh` calling back into this script would recurse until the VM is out of memory.
+if [[ -n "${GH_AS_AGENT_ACTIVE:-}" ]]; then
+    echo "gh-as-agent: error: 'gh' on PATH is calling back into gh-as-agent." >&2
+    echo "  A stub 'gh' must call the real gh by its full path, e.g. /usr/bin/gh." >&2
+    exit 1
+fi
+
 # Parse --app flag (must be first argument; required — no default)
 if [[ "${1:-}" == "--app" ]]; then
     APP_NAME="${2:?--app requires an argument}"
@@ -68,4 +75,4 @@ esac
 # expansion (e.g. {owner}/{repo}). Without this, running from a non-git directory
 # causes "unable to expand placeholder in path: failed to run git".
 cd "$SCRIPT_DIR"
-gh api -H "Authorization: token $TOKEN" "$@"
+GH_AS_AGENT_ACTIVE=1 gh api -H "Authorization: token $TOKEN" "$@"
