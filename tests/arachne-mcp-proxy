@@ -1,107 +1,111 @@
-#!/usr/bin/env bash
-# Smoke test for arachne-mcp-proxy
-#
-# Verifies the proxy script in two scenarios:
-#   1. Missing LUCOS_ARCHITECT_AITHNE_CLIENT_SECRET → JSON-RPC error response, exit 1
-#   2. Valid credentials (from lucos_agent/.env) → MCP initialize succeeds
+#!/usr/bin/env python3
+"""Test for arachne-mcp-proxy, run against a local fake of aithne and arachne."""
 
-set -euo pipefail
+import json
+import os
+import subprocess
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
 
-SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-PROXY="$SCRIPT_DIR/arachne-mcp-proxy"
+PROXY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "arachne-mcp-proxy")
 
-echo "=== arachne-mcp-proxy smoke test ==="
+# Runs the unmodified proxy with its two hardcoded URLs pointed at the fake server.
+LOADER = """
+import sys
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+proxy = module_from_spec(spec_from_loader("proxy", SourceFileLoader("proxy", sys.argv[1])))
+proxy.__loader__.exec_module(proxy)
+# Fail if either is renamed, rather than falling through to production
+assert proxy.AITHNE_TOKEN_URL and proxy.ARACHNE_MCP_URL
+proxy.AITHNE_TOKEN_URL = sys.argv[2] + "/oauth2/token"
+proxy.ARACHNE_MCP_URL = sys.argv[2] + "/mcp"
+proxy.main()
+"""
 
-# --- Test 1: Missing secret emits JSON-RPC error and exits non-zero ---
-echo "Test 1: missing secret → JSON-RPC error"
+token_requests = []
+mcp_requests = []  # (Authorization header, message)
 
-output=$(LUCOS_ARCHITECT_AITHNE_CLIENT_SECRET="" "$PROXY" < /dev/null 2>/dev/null || true)
 
-if ! echo "$output" | python3 -c "
-import json, sys
-data = json.loads(sys.stdin.read())
-assert data.get('error', {}).get('code') == -32001, f'Expected error code -32001, got: {data}'
-assert 'LUCOS_ARCHITECT_AITHNE_CLIENT_SECRET' in data.get('error', {}).get('message', ''), f'Expected helpful message, got: {data}'
-"; then
-    echo "FAIL: Test 1 — unexpected output: $output"
-    exit 1
-fi
+class FakeServer(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        if self.path == "/oauth2/token":
+            token_requests.append({key: values[0] for key, values in parse_qs(body).items()})
+            self.reply(200, {"access_token": f"token-{len(token_requests)}", "expires_in": 900})
+            return
+        message = json.loads(body)
+        mcp_requests.append((self.headers["Authorization"], message))
+        if "id" not in message:
+            self.reply(202)
+        elif message["method"] == "reject":
+            self.reply(401)
+        else:
+            self.reply(200, {"jsonrpc": "2.0", "id": message["id"], "result": {"serverInfo": {"name": "fake"}}})
 
-echo "  PASS"
+    def reply(self, status, payload=None):
+        body = b"" if payload is None else json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
-# --- Test 2: Valid credentials → MCP initialize succeeds ---
-echo "Test 2: valid credentials → MCP initialize"
+    def log_message(self, *args):
+        pass
 
-if [ ! -f "$SCRIPT_DIR/.env" ]; then
-    echo "  SKIP: .env not found (pull from lucos_creds to run full test)"
-    exit 0
-fi
 
-# Source credentials without polluting the current shell.
-# Unset any existing secret first to ensure we use the one from .env.
-unset LUCOS_ARCHITECT_AITHNE_CLIENT_SECRET 2>/dev/null || true
+def run(command, secret, messages=()):
+    env = {**os.environ,
+           "LUCOS_ARCHITECT_AITHNE_CLIENT_ID": "test-client",
+           "LUCOS_ARCHITECT_AITHNE_CLIENT_SECRET": secret,
+           "NO_PROXY": "127.0.0.1"}
+    result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=30,
+                            input="".join(json.dumps(m) + "\n" for m in messages))
+    return result, [json.loads(line) for line in result.stdout.splitlines()]
 
-INIT_MSG='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"smoke-test","version":"1.0"}}}'
 
-init_output=$(
-    set -a
-    # shellcheck disable=SC1091
-    source "$SCRIPT_DIR/.env"
-    set +a
-    echo "$INIT_MSG" | "$PROXY" 2>/dev/null
-)
+def check(description, actual, expected):
+    if actual != expected:
+        sys.exit(f"FAIL: {description}\n  expected: {expected}\n  actual:   {actual}")
+    print(f"  PASS: {description}")
 
-if ! echo "$init_output" | python3 -c "
-import json, sys
-data = json.loads(sys.stdin.read())
-result = data.get('result', {})
-assert result.get('serverInfo', {}).get('name') == 'lucos_arachne', f'Expected lucos_arachne, got: {data}'
-tools_cap = result.get('capabilities', {}).get('tools')
-assert tools_cap is not None, f'Expected tools capability, got: {data}'
-"; then
-    echo "FAIL: Test 2 — unexpected output: $init_output"
-    exit 1
-fi
 
-echo "  PASS"
+print("=== arachne-mcp-proxy test ===")
 
-# --- Test 3: Notification (no id) with 2xx response → no output, no stderr parse error ---
-echo "Test 3: notifications/initialized → no output, no parse error in stderr"
+result, output = run([PROXY], secret="")
+check("missing secret exits non-zero", result.returncode, 1)
+check("missing secret gives a JSON-RPC error", [o["error"]["code"] for o in output], [-32001])
+check("error names the missing variable", "LUCOS_ARCHITECT_AITHNE_CLIENT_SECRET" in output[0]["error"]["message"], True)
 
-NOTIF_MSG='{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}'
+server = ThreadingHTTPServer(("127.0.0.1", 0), FakeServer)
+threading.Thread(target=server.serve_forever, daemon=True).start()
 
-# Pipe initialize then the notification; capture stdout and stderr separately.
-# The proxy should output exactly one line (the initialize response) and log
-# no "response parse error" to stderr.
-{
-    echo "$INIT_MSG"
-    echo "$NOTIF_MSG"
-} | {
-    set -a
-    # shellcheck disable=SC1091
-    source "$SCRIPT_DIR/.env"
-    set +a
-    "$PROXY"
-} > /tmp/arachne-proxy-test3-out.txt 2> /tmp/arachne-proxy-test3-err.txt || true
+messages = [
+    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+    {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
+    {"jsonrpc": "2.0", "id": 2, "method": "reject"},
+    {"jsonrpc": "2.0", "id": 3, "method": "initialize", "params": {}},
+]
+result, output = run([sys.executable, "-B", "-c", LOADER, PROXY, f"http://127.0.0.1:{server.server_port}"],
+                     secret="test-secret", messages=messages)
+server.shutdown()
 
-output_lines=$(wc -l < /tmp/arachne-proxy-test3-out.txt)
-stderr_content=$(cat /tmp/arachne-proxy-test3-err.txt)
+print(result.stderr, end="")
+check("proxy exits zero", result.returncode, 0)
+token_request = {"grant_type": "client_credentials", "client_id": "test-client",
+                 "client_secret": "test-secret", "scope": "arachne:read"}
+check("tokens requested with client credentials, twice", token_requests, [token_request, token_request])
+check("messages are forwarded unchanged", [m for _, m in mcp_requests], messages)
+check("token is sent as a bearer token, and replaced after a 401", [a for a, _ in mcp_requests],
+      ["Bearer token-1", "Bearer token-1", "Bearer token-1", "Bearer token-2"])
+# Three responses for four messages: the notification gets none
+check("one response per request", [o["id"] for o in output], [1, 2, 3])
+check("initialize response is returned", output[0].get("result"), {"serverInfo": {"name": "fake"}})
+check("401 is returned as an error", output[1].get("error", {}).get("code"), -32001)
+check("request after the 401 succeeds", "result" in output[2], True)
+check("no parse error is logged", "parse error" in result.stderr, False)
 
-if [ "$output_lines" -ne 1 ]; then
-    echo "FAIL: Test 3 — expected 1 output line (initialize response), got $output_lines"
-    echo "stdout: $(cat /tmp/arachne-proxy-test3-out.txt)"
-    exit 1
-fi
-
-if echo "$stderr_content" | grep -q "response parse error"; then
-    echo "FAIL: Test 3 — unexpected 'response parse error' in stderr:"
-    echo "$stderr_content"
-    exit 1
-fi
-
-rm -f /tmp/arachne-proxy-test3-out.txt /tmp/arachne-proxy-test3-err.txt
-
-echo "  PASS"
-
-echo ""
-echo "=== All tests passed ==="
+print("\n=== All tests passed ===")
