@@ -1,28 +1,66 @@
 #!/bin/bash
-# Send an event to Loganne.
-# Source is hardcoded to "lucos_agent".
-# No auth required for writes.
+# Send an event to Loganne, signed in through aithne as one of the agents.
 #
-# Usage: loganne-event <type> <humanReadable>
+# Usage: loganne-event --app <persona> <type> <humanReadable>
+#   persona       - Which agent is sending (a name in personas.json); used as the event's source
 #   type          - Event type (e.g. plannedMaintenance, hostRebooted)
 #   humanReadable - Plain English description of the event
+#
+# Needs <PERSONA>_AITHNE_CLIENT_SECRET, from the environment or the .env file next
+# to this script.  Only agents granted loganne:write in aithne have one.
 
 set -euo pipefail
 
-if [[ $# -lt 2 ]]; then
-    echo "Usage: $(basename "$0") <type> <humanReadable>" >&2
-    exit 1
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+fail() { echo "loganne-event: $1" >&2; exit 1; }
+
+if [[ $# -ne 4 || "$1" != "--app" ]]; then
+    fail "usage: loganne-event --app <persona> <type> <humanReadable>"
 fi
+APP="$2"
+TYPE="$3"
+HUMAN_READABLE="$4"
 
-TYPE="$1"
-HUMAN_READABLE="$2"
+jq -e --arg app "$APP" 'has($app)' "$SCRIPT_DIR/personas.json" > /dev/null || fail "unknown persona: $APP"
 
-curl -s -f \
-    -X POST \
+SECRET_VAR="${APP^^}"
+SECRET_VAR="${SECRET_VAR//-/_}_AITHNE_CLIENT_SECRET"
+SECRET="${!SECRET_VAR:-}"
+# Scheduled scripts don't have it in their environment
+if [[ -z "$SECRET" && -f "$SCRIPT_DIR/.env" ]]; then
+    SECRET="$(sed -n "s/^${SECRET_VAR}=\"\{0,1\}\([^\"]*\)\"\{0,1\}\$/\1/p" "$SCRIPT_DIR/.env")"
+fi
+[[ -n "$SECRET" ]] || fail "no secret: $SECRET_VAR is not set"
+
+RESPONSE="$(mktemp)"
+trap 'rm -f "$RESPONSE"' EXIT
+
+# Secrets go to curl on stdin, as its command line is visible to other processes.
+# -q ignores any .curlrc, and without -L redirects aren't followed.
+request() {
+    curl -q -s --max-time 10 -o "$RESPONSE" -w '%{http_code}' "$@"
+}
+
+STATUS="$(printf '%s' "$SECRET" | request \
+    --data-urlencode grant_type=client_credentials \
+    --data-urlencode "client_id=$APP" \
+    --data-urlencode client_secret@- \
+    --data-urlencode scope=loganne:write \
+    https://aithne.l42.eu/oauth2/token)" || fail "getting a token from aithne failed: no response"
+[[ "$STATUS" == 200 ]] || fail "getting a token from aithne failed with status $STATUS"
+TOKEN="$(jq -r '.access_token // empty' "$RESPONSE" 2> /dev/null)" || TOKEN=""
+[[ -n "$TOKEN" ]] || fail "getting a token from aithne failed: none in the response"
+
+EVENT="$(jq -n \
+    --arg source "$APP" \
+    --arg type "$TYPE" \
+    --arg humanReadable "$HUMAN_READABLE" \
+    '{source: $source, type: $type, humanReadable: $humanReadable}')"
+
+STATUS="$(printf 'Authorization: Bearer %s\n' "$TOKEN" | request \
+    -H @- \
     -H "Content-Type: application/json" \
-    -d "$(jq -n \
-        --arg source "lucos_agent" \
-        --arg type "$TYPE" \
-        --arg humanReadable "$HUMAN_READABLE" \
-        '{source: $source, type: $type, humanReadable: $humanReadable}')" \
-    "https://loganne.l42.eu/events"
+    --data-raw "$EVENT" \
+    https://loganne.l42.eu/events)" || fail "sending the event to Loganne failed: no response"
+[[ "$STATUS" == 2?? ]] || fail "sending the event to Loganne failed with status $STATUS"

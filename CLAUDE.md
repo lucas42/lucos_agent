@@ -125,6 +125,14 @@ RSA PEM keys are multi-line, but lucos_creds flattens values to a single line, r
 
 ---
 
+## loganne-event
+
+`loganne-event --app <persona> <type> <humanReadable>` sends an event to Loganne, with the persona as its `source`. `--app` is required.
+
+It signs in to aithne with `<PERSONA>_AITHNE_CLIENT_SECRET` (for example `LUCOS_SITE_RELIABILITY_AITHNE_CLIENT_SECRET`), taken from the environment or else from `.env`. Only agents which have been granted `loganne:write` in aithne can send events.
+
+---
+
 ## creds-shape
 
 `creds-shape <system> [environment]` is the only sanctioned way to inspect the *contents* of a creds file (environment defaults to `development`). It prints per variable only the name, value length, line count, empty flag and, for PEMs, the type and public-key SHA256 fingerprint — never any part of a value. Standard library plus `openssl` only; tests in `tests/creds-shape`.
