@@ -44,6 +44,18 @@ jobs:
       - run:
           name: Run tests/loganne-event
           command: tests/loganne-event/run-tests.sh
+      - run:
+          name: Run tests/prune-worktrees/run-tests.sh
+          command: tests/prune-worktrees/run-tests.sh
+      - run:
+          name: Run tests/refresh-sandboxes/run-tests.sh
+          command: tests/refresh-sandboxes/run-tests.sh
+      - run:
+          name: Run tests/return-to-main/run-tests.sh
+          command: tests/return-to-main/run-tests.sh
+      - run:
+          name: Run check-dependent --test
+          command: ./check-dependent --test
 
 workflows:
   # Runs the tests/ suite on every push, on all branches — not gated to main,

@@ -9,6 +9,12 @@ Actions taken with these credentials appear as bot accounts in the GitHub UI (e.
 - **`get-token`** — shell script that generates a short-lived GitHub installation access token (valid 1 hour), printed to stdout
 - **`gh-as-agent`** — wrapper around `gh api` that handles token generation internally; use this instead of calling `gh api` directly
 - **`git-hooks/commit-msg`** — strips `Co-Authored-By` trailers using the harness's `noreply@anthropic.com` address from every commit message (warns on stderr, never blocks). Enforced via a global hooks path rather than in `git-as-agent`/`commit-claude-main`, because a hook sees the final message however it arrived (`-m`, `-F`, amend, cherry-pick, ...). Install with `git config --global core.hooksPath ~/sandboxes/lucos_agent/git-hooks` (also set by `lucos_agent_coding_sandbox`'s `lima.yaml`). Limitations: it replaces per-repo `.git/hooks/`, so `pre-commit install` will error in a repo until that's reconciled; and it fails open if the path is missing.
+- **`commit-agent-memory.sh`**, **`prune-inboxes.sh`**, **`prune-worktrees.sh`**, **`refresh-sandboxes.sh`**, **`return-to-main.sh`** — maintenance jobs for the agent VM, run from cron (set up by `lucos_agent_coding_sandbox`). Logs and state are in `~/.local/state/lucos_agent/`
+- **`post-turn-hook.sh`** — Claude Code Stop hook, registered in `~/.claude/settings.json`
+- **`provision-repo-ci-secrets.sh`** — run by hand to set up secrets and settings on a new repo
+- **`check-dependent`**, **`list-ready-issues`** — helpers for the coordinator's dispatch and unattended skills
+
+The cron jobs and hook run from this checkout, so whatever is checked out here is what runs.
 
 ## Usage
 
