@@ -1,0 +1,203 @@
+#!/bin/bash
+# check-dependent — cross-repo-aware dependency matching for /dispatch
+#
+# Usage:
+#   printf '%s\n%s' "$body" "$comments" | check-dependent {owner}/{closed_repo}#{N} {blocked_repo}
+#
+# Arguments:
+#   $1 — closed issue reference, e.g. "lucas42/lucos_media_metadata_api#254"
+#   $2 — repo containing the blocked issue, e.g. "lucos_media_metadata_api"
+#   stdin — body text + comments of the blocked issue to search
+#
+# Exit codes:
+#   0 — text references the closed issue as a dependency (match)
+#   1 — no match
+#   2 — usage error
+#
+# Matching rules (lucos_claude_config#92):
+#
+#   All matching is performed after stripping backtick code spans (`...`), so
+#   references inside code spans — e.g. `#254` or `lucas42/lucos_eolas#254` —
+#   are never treated as dependency references.
+#
+#   Same-repo (closed_repo == blocked_repo):
+#     - Bare #N not preceded by an alphanumeric/underscore/slash character
+#     - {owner}/{closed_repo}#N  (the fully-qualified form CLAUDE.md mandates
+#       for cross-repo references, but a same-repo reference may legitimately
+#       be written this way too — it must match here as well)
+#     - URL: github.com/{owner}/{closed_repo}/issues/{N}  or  .../pull/{N}
+#
+#   Cross-repo (closed_repo != blocked_repo):
+#     - {owner}/{closed_repo}#N  (fully-qualified only — short form {closed_repo}#N
+#       is NOT matched; GitHub does not autolink the short form)
+#     - URL: github.com/{owner}/{closed_repo}/issues/{N}  or  .../pull/{N}
+#     - Bare #N does NOT match in the cross-repo case.
+#
+# Regression (lucos_claude_config#92 concrete failure mode):
+#   Closed: lucas42/lucos_media_metadata_api#254
+#   Blocked repo: lucos_media_metadata_api
+#   Body: "Blocked on lucas42/lucos_eolas#254"
+#   Expected: exit 1  (eolas#254 != metadata_api#254 — false positive avoided)
+
+set -euo pipefail
+
+# --- Self-test mode ---
+if [ "${1-}" = "--test" ]; then
+    SCRIPT="$0"
+    PASS=0
+    FAIL=0
+
+    run_test() {
+        local desc="$1"
+        local expected="$2"
+        local closed="$3"
+        local blocked_repo="$4"
+        local body="$5"
+        local exit_code=0
+        printf '%s' "$body" | "$SCRIPT" "$closed" "$blocked_repo" > /dev/null 2>&1 || exit_code=$?
+        if [ "$exit_code" = "$expected" ]; then
+            echo "PASS: $desc"
+            PASS=$((PASS + 1))
+        else
+            echo "FAIL: $desc  (expected=$expected, got=$exit_code)"
+            FAIL=$((FAIL + 1))
+        fi
+    }
+
+    # --- Same-repo cases ---
+    run_test "same-repo: bare #N matches" \
+        0 "lucas42/lucos_photos#42" "lucos_photos" "Blocked on #42"
+    run_test "same-repo: #N in prose matches" \
+        0 "lucas42/lucos_photos#42" "lucos_photos" "depends on #42 being merged"
+    run_test "same-repo: #N at end of line matches" \
+        0 "lucas42/lucos_photos#42" "lucos_photos" "prerequisite: #42"
+    run_test "same-repo: issue URL matches" \
+        0 "lucas42/lucos_photos#42" "lucos_photos" "See https://github.com/lucas42/lucos_photos/issues/42"
+    run_test "same-repo: pull URL matches" \
+        0 "lucas42/lucos_photos#42" "lucos_photos" "Blocked on https://github.com/lucas42/lucos_photos/pull/42"
+    run_test "same-repo: no match for wrong N" \
+        1 "lucas42/lucos_photos#42" "lucos_photos" "Blocked on #43"
+    run_test "same-repo: bare #N does not match when preceded by repo name" \
+        1 "lucas42/lucos_photos#42" "lucos_photos" "other_repo#42"
+    run_test "same-repo: no match for empty body" \
+        1 "lucas42/lucos_photos#42" "lucos_photos" ""
+    # lucos_claude_config#153: fully-qualified form must match same-repo too
+    run_test "same-repo: fully-qualified form matches" \
+        0 "lucas42/lucos_photos#42" "lucos_photos" "Status set to Blocked on lucas42/lucos_photos#42."
+    run_test "same-repo: fully-qualified form with wrong N does not match" \
+        1 "lucas42/lucos_photos#42" "lucos_photos" "Status set to Blocked on lucas42/lucos_photos#43."
+    run_test "same-repo: fully-qualified form with wrong repo does not match" \
+        1 "lucas42/lucos_photos#42" "lucos_photos" "Status set to Blocked on lucas42/lucos_contacts#42."
+    # Backtick exclusions — same-repo
+    run_test "same-repo: bare #N inside backticks does NOT match" \
+        1 "lucas42/lucos_photos#42" "lucos_photos" "see \`#42\` for details"
+    run_test "same-repo: URL inside backticks does NOT match" \
+        1 "lucas42/lucos_photos#42" "lucos_photos" "see \`https://github.com/lucas42/lucos_photos/issues/42\` for details"
+    run_test "same-repo: fully-qualified form inside backticks does NOT match" \
+        1 "lucas42/lucos_photos#42" "lucos_photos" "see \`lucas42/lucos_photos#42\` for details"
+
+    # --- Cross-repo cases ---
+    run_test "cross-repo: fully-qualified form matches" \
+        0 "lucas42/lucos_eolas#254" "lucos_media_metadata_api" "Blocked on lucas42/lucos_eolas#254"
+    run_test "cross-repo: issue URL matches" \
+        0 "lucas42/lucos_eolas#254" "lucos_media_metadata_api" "https://github.com/lucas42/lucos_eolas/issues/254"
+    run_test "cross-repo: pull URL matches" \
+        0 "lucas42/lucos_eolas#254" "lucos_media_metadata_api" "blocked by https://github.com/lucas42/lucos_eolas/pull/254"
+    run_test "cross-repo: bare #N does NOT match" \
+        1 "lucas42/lucos_eolas#254" "lucos_media_metadata_api" "Blocked on #254"
+    run_test "cross-repo: short form (no owner prefix) does NOT match" \
+        1 "lucas42/lucos_eolas#254" "lucos_media_metadata_api" "Blocked on lucos_eolas#254"
+    run_test "cross-repo: wrong repo does not match" \
+        1 "lucas42/lucos_eolas#254" "lucos_media_metadata_api" "lucas42/lucos_contacts#254"
+    run_test "cross-repo: wrong N in qualified form does not match" \
+        1 "lucas42/lucos_eolas#254" "lucos_media_metadata_api" "lucas42/lucos_eolas#255"
+    # Backtick exclusions — cross-repo
+    run_test "cross-repo: fully-qualified form inside backticks does NOT match" \
+        1 "lucas42/lucos_eolas#254" "lucos_media_metadata_api" "see \`lucas42/lucos_eolas#254\` for details"
+    run_test "cross-repo: URL inside backticks does NOT match" \
+        1 "lucas42/lucos_eolas#254" "lucos_media_metadata_api" "\`https://github.com/lucas42/lucos_eolas/issues/254\`"
+
+    # --- Regression: the concrete false positive from lucos_claude_config#92 ---
+    run_test "REGRESSION: metadata_api#254 closed; blocked body refs eolas#254 — must NOT match" \
+        1 "lucas42/lucos_media_metadata_api#254" "lucos_media_metadata_api" \
+        "Blocked on lucas42/lucos_eolas#254"
+    run_test "REGRESSION: same-repo body with only a cross-repo #254 ref (no bare #254) — must NOT match" \
+        1 "lucas42/lucos_media_metadata_api#254" "lucos_media_metadata_api" \
+        "See lucos_eolas#254 for context — that is the only blocker here"
+
+    # --- Edge: same-repo #N prefix check ---
+    run_test "same-repo: #N with letter immediately before is not a match" \
+        1 "lucas42/lucos_photos#42" "lucos_photos" "issue42"
+    run_test "same-repo: #N preceded by slash (repo context) is not a bare match" \
+        1 "lucas42/lucos_photos#42" "lucos_photos" "otherrepo#42"
+
+    # --- Large inputs (lucos_claude_config#158): grep -q exits at its first match, so with
+    # pipefail a `printf | grep -q` pipeline failed on big bodies with an early match ---
+    FILLER=$(seq 1 40000)
+    run_test "large input: early cross-repo match still matches" \
+        0 "lucas42/lucos_eolas#254" "lucos_media_metadata_api" "Blocked on lucas42/lucos_eolas#254"$'\n'"$FILLER"
+    run_test "large input: early same-repo bare #N still matches" \
+        0 "lucas42/lucos_photos#42" "lucos_photos" "Blocked on #42"$'\n'"$FILLER"
+    run_test "large input: early URL match still matches" \
+        0 "lucas42/lucos_eolas#254" "lucos_media_metadata_api" "https://github.com/lucas42/lucos_eolas/issues/254"$'\n'"$FILLER"
+    run_test "large input: late match still matches" \
+        0 "lucas42/lucos_eolas#254" "lucos_media_metadata_api" "$FILLER"$'\n'"Blocked on lucas42/lucos_eolas#254"
+    run_test "large input: no reference does not match" \
+        1 "lucas42/lucos_eolas#254" "lucos_media_metadata_api" "$FILLER"
+
+    echo ""
+    echo "Results: $PASS passed, $FAIL failed"
+    [ "$FAIL" = "0" ] && exit 0 || exit 1
+fi
+
+# --- Normal mode ---
+if [ $# -ne 2 ]; then
+    echo "Usage: check-dependent {owner}/{closed_repo}#{N} {blocked_repo}" >&2
+    exit 2
+fi
+
+CLOSED_ISSUE="$1"
+BLOCKED_REPO="$2"
+
+# Parse {owner}/{closed_repo}#{N}
+OWNER="${CLOSED_ISSUE%%/*}"
+REMAINDER="${CLOSED_ISSUE#*/}"
+CLOSED_REPO="${REMAINDER%%#*}"
+N="${REMAINDER##*#}"
+
+if [ -z "$OWNER" ] || [ -z "$CLOSED_REPO" ] || [ -z "$N" ]; then
+    echo "Error: could not parse closed issue reference '$CLOSED_ISSUE'" >&2
+    echo "Expected format: {owner}/{repo}#{number}" >&2
+    exit 2
+fi
+
+# Read body from stdin; strip backtick code spans so references inside code
+# (e.g. `#254` or `lucas42/lucos_eolas#254`) are not treated as dependency links.
+BODY=$(cat | sed 's/`[^`]*`/ /g')
+
+# Match against $BODY with here-strings, not `printf | grep -q`: grep -q exits at its first
+# match, so on a large body printf is killed by SIGPIPE and pipefail reports the pipeline as
+# failed, hiding a real match (lucos_claude_config#158).
+# URL patterns apply to both same-repo and cross-repo cases
+match_url() {
+    grep -qF "github.com/${OWNER}/${CLOSED_REPO}/issues/${N}" <<<"$BODY" 2>/dev/null && return 0
+    grep -qF "github.com/${OWNER}/${CLOSED_REPO}/pull/${N}" <<<"$BODY" 2>/dev/null && return 0
+    return 1
+}
+
+if [ "$CLOSED_REPO" = "$BLOCKED_REPO" ]; then
+    # Same-repo: bare #N (not preceded by alphanumeric/underscore/slash), the
+    # fully-qualified owner/repo#N form (CLAUDE.md's mandated style — a
+    # same-repo reference may legitimately be written this way too), or URL.
+    grep -qP "(?<![a-zA-Z0-9_/])#${N}\b" <<<"$BODY" 2>/dev/null && exit 0
+    grep -qP "(?<![a-zA-Z0-9_/])${OWNER}/${CLOSED_REPO}#${N}\b" <<<"$BODY" 2>/dev/null && exit 0
+    match_url && exit 0
+else
+    # Cross-repo: fully-qualified {owner}/{closed_repo}#N or URL only.
+    # Short-form {closed_repo}#N is NOT matched (GitHub does not autolink it).
+    # Bare #N is NOT matched.
+    grep -qP "(?<![a-zA-Z0-9_/])${OWNER}/${CLOSED_REPO}#${N}\b" <<<"$BODY" 2>/dev/null && exit 0
+    match_url && exit 0
+fi
+
+exit 1
