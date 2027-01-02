@@ -1,0 +1,22 @@
+#!/bin/bash
+# Prints the full name of every non-archived repo the App is installed on (private ones included), one per line.
+# Exits non-zero if the lookup fails or finds nothing.
+#
+# Usage: list-repos --app <app_name>
+# The output names private repos: never paste it anywhere public.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TOKEN=$("$SCRIPT_DIR/get-token" "$@")
+
+# /users/{user}/repos only returns public repos.
+REPOS=$(gh api -H "Authorization: token $TOKEN" --paginate '/installation/repositories?per_page=100' \
+    --jq '.repositories[] | select(.archived == false) | .full_name')
+
+if [[ -z "$REPOS" ]]; then
+    echo "list-repos: error: no repositories found" >&2
+    exit 1
+fi
+
+echo "$REPOS"

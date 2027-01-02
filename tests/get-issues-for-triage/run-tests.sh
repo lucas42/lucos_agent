@@ -6,6 +6,7 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 cp "$SRC/get-issues-for-triage" "$SRC/personas.json" "$T/"
 printf '#!/bin/bash\necho stub-token\n' > "$T/get-token"
 printf '#!/bin/bash\ncat "%s/board.json"\n' "$T" > "$T/gh-projects"
+printf '#!/bin/bash\necho lucas42/r\n' > "$T/list-repos"
 mkdir -p "$T/bin" "$T/comments"
 cat > "$T/bin/gh" <<'STUB'
 #!/bin/bash
@@ -16,7 +17,7 @@ if [[ "$path" =~ ^/repos/([^/]+/[^/]+)/issues/([0-9]+)/comments ]]; then
 fi
 exit 0
 STUB
-chmod +x "$T"/get-token "$T"/gh-projects "$T"/bin/gh "$T"/get-issues-for-triage
+chmod +x "$T"/get-token "$T"/list-repos "$T"/gh-projects "$T"/bin/gh "$T"/get-issues-for-triage
 
 python3 - "$T" <<'PY'
 import json, sys

@@ -39,6 +39,9 @@ jobs:
           name: Run tests/get-issues-for-triage
           command: tests/get-issues-for-triage/run-tests.sh
       - run:
+          name: Run tests/list-repos
+          command: tests/list-repos/run-tests.sh
+      - run:
           name: Run tests/loganne-event
           command: tests/loganne-event/run-tests.sh
 

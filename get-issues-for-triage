@@ -66,6 +66,7 @@ TOKEN=$("$SCRIPT_DIR/get-token" --app "lucos-issue-manager")
 
 ISSUE_MANAGER_TOKEN="$TOKEN" \
 GH_PROJECTS="$SCRIPT_DIR/gh-projects" \
+LIST_REPOS="$SCRIPT_DIR/list-repos" \
 PERSONAS_JSON="$SCRIPT_DIR/personas.json" \
 python3 << 'PYEOF'
 
@@ -113,7 +114,7 @@ def gh_rest(path, paginate=False):
         return [] if paginate else None
     if paginate:
         items = []
-        for line in r.stdout.strip().splitlines():
+        for line in r.stdout.split("\n"):
             line = line.strip()
             if line:
                 try:
@@ -336,8 +337,10 @@ def has_workflow_labels(labels):
     )
 
 # Build the set of active (non-archived) repos to filter search results.
-repos_data   = gh_rest("/users/lucas42/repos?per_page=100&type=owner", paginate=True) or []
-active_repos = {r["full_name"] for r in repos_data if not r.get("archived", False)}
+active_repos = set(subprocess.run(
+    [os.environ["LIST_REPOS"], "--app", "lucos-issue-manager"],
+    stdout=subprocess.PIPE, text=True, check=True,
+).stdout.split())
 
 # Single search query: open issues without the primary workflow labels, non-archived.
 # Client-side filtering removes any residual owner:*/priority:*/status:* labels
@@ -345,9 +348,14 @@ active_repos = {r["full_name"] for r in repos_data if not r.get("archived", Fals
 search_query  = quote(
     "is:issue is:open user:lucas42 -label:needs-refining -label:agent-approved archived:false"
 )
-search_result = gh_rest(f"/search/issues?q={search_query}&per_page=100") or {}
+search_items = subprocess.run(
+    ["gh", "api", "-H", f"Authorization: token {TOKEN}", "--paginate",
+     "--jq", ".items[]", f"/search/issues?q={search_query}&per_page=100"],
+    stdout=subprocess.PIPE, text=True, check=True,
+).stdout
 
-for item in (search_result.get("items") or []):
+# Not splitlines(), which also splits on characters JSON strings may hold raw (e.g. U+0085).
+for item in map(json.loads, filter(None, search_items.split("\n"))):
     if item.get("pull_request"):
         continue
     url = item["html_url"]
