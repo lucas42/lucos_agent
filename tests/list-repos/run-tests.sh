@@ -43,7 +43,7 @@ cat > "$T/repos.json" <<'JSON'
   {"full_name":"lucas42/example_archived","private":true,"archived":true}
 ]}
 JSON
-issue() { echo "{\"number\":$2,\"title\":\"t\",\"labels\":[],\"html_url\":\"https://github.com/$1/issues/$2\",\"repository_url\":\"https://api.github.com/repos/$1\"}"; }
+issue() { echo "{\"number\":$2,\"title\":\"t\",\"body\":\"a\u0085b\",\"labels\":[],\"html_url\":\"https://github.com/$1/issues/$2\",\"repository_url\":\"https://api.github.com/repos/$1\"}"; }
 echo "{\"items\":[$(issue lucas42/example_private 1),$(issue lucas42/example_archived 2)]}" > "$T/search.json"
 
 check "private repos listed, archived skipped" "lucas42/example_public lucas42/example_private" \

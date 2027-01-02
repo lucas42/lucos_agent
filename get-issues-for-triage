@@ -114,7 +114,7 @@ def gh_rest(path, paginate=False):
         return [] if paginate else None
     if paginate:
         items = []
-        for line in r.stdout.strip().splitlines():
+        for line in r.stdout.split("\n"):
             line = line.strip()
             if line:
                 try:
@@ -354,7 +354,8 @@ search_items = subprocess.run(
     stdout=subprocess.PIPE, text=True, check=True,
 ).stdout
 
-for item in map(json.loads, search_items.splitlines()):
+# Not splitlines(), which also splits on characters JSON strings may hold raw (e.g. U+0085).
+for item in map(json.loads, filter(None, search_items.split("\n"))):
     if item.get("pull_request"):
         continue
     url = item["html_url"]
