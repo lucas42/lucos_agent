@@ -43,7 +43,7 @@ SECOND_CLONE="$WORKDIR/second-clone"
 
 GIT_AUTHOR="-c user.name=fixture -c user.email=fixture@example.invalid"
 
-git init --bare -q "$BARE_ORIGIN"
+git init --bare -q -b main "$BARE_ORIGIN"
 
 git init -q -b main "$CLAUDE_DIR"
 (
